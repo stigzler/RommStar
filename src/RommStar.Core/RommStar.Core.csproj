@@ -108,24 +108,22 @@
 	</ItemGroup>
 
 	<ItemGroup>
-
 		<Reference Include="Microsoft.Data.Sqlite">
-			<HintPath>..\..\lib\launchbox\Microsoft.Data.Sqlite.dll</HintPath>
+			<HintPath>$(LaunchBoxCore)\Microsoft.Data.Sqlite.dll</HintPath>
 			<Private>false</Private>
 		</Reference>
 		<Reference Include="Microsoft.Extensions.DependencyInjection.Abstractions">
-			<HintPath>..\..\lib\launchbox\Microsoft.Extensions.DependencyInjection.Abstractions.dll</HintPath>
+			<HintPath>$(LaunchBoxCore)\Microsoft.Extensions.DependencyInjection.Abstractions.dll</HintPath>
 			<Private>false</Private>
 		</Reference>
 		<Reference Include="Microsoft.Extensions.DependencyInjection">
-			<HintPath>..\..\lib\launchbox\Microsoft.Extensions.DependencyInjection.dll</HintPath>
+			<HintPath>$(LaunchBoxCore)\Microsoft.Extensions.DependencyInjection.dll</HintPath>
 			<Private>false</Private>
 		</Reference>
 		<Reference Include="Unbroken.Launchbox.Plugins">
-			<HintPath>..\..\lib\launchbox\Unbroken.Launchbox.Plugins.dll</HintPath>
+			<HintPath>$(LaunchBoxCore)\Unbroken.Launchbox.Plugins.dll</HintPath>
 			<Private>false</Private>
 		</Reference>
-
 	</ItemGroup>
 
 	<ItemGroup>

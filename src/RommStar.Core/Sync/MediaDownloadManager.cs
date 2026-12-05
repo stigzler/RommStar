@@ -167,11 +167,7 @@ namespace RommStar.Core.Sync
             // and collapses consecutive matches down to a single underscore.
             if (!string.IsNullOrEmpty(filenameOrTitle))
             {
-                filenameOrTitle = Regex.Replace(filenameOrTitle, @"[\\/:*?""<>|']+", "_");
-
-                // Trim any trailing or leading underscores if LaunchBox does so 
-                // (Optional: leave .Trim('_') out if you want to preserve edge case placements)
-                // filenameOrTitle = filenameOrTitle;
+                filenameOrTitle = Regex.Replace(filenameOrTitle, @"[\\/:*?""<>|']+", "_");     
             }
 
             string folderPath = string.Empty;

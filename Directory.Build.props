@@ -1,0 +1,8 @@
+<Project>
+
+	<!-- Used in Dev to grab Launchbox Core dlls -->
+	<PropertyGroup>
+		<LaunchBoxCore Condition="'$(LaunchBoxCore)' == ''">C:\Users\stigz\LaunchboxDEV\LaunchBox\Core</LaunchBoxCore>
+	</PropertyGroup>
+
+</Project>
