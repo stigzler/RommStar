@@ -38,6 +38,11 @@ namespace RommStar.Core.Sync
         private bool _supressSuccessLogItems;
 
         /// <summary>
+        /// Guards the progress counters, which are incremented from several download threads.
+        /// </summary>
+        private readonly object _progressLock = new();
+
+        /// <summary>
         /// The unique identifier for this platform sync task, which is the same as the ID of the associated UI card.
         /// This allows for easy correlation between the task and its representation in the UI.
         /// </summary>
@@ -46,6 +51,24 @@ namespace RommStar.Core.Sync
         public double ProgressPercentage => TotalItems == 0 ? 0 : ((double)ProcessedItems / TotalItems) * 100;
         public string ServerName { get; set; } = string.Empty;
         public ObservableCollection<string> SyncLogs { get; } = new();
+
+        /// <summary>
+        /// Thread-safe progress increment. The download queue is drained by several consumers,
+        /// so a plain property increment would lose counts and drift the progress bar.
+        /// </summary>
+        public void IncrementProcessedItems()
+        {
+            lock (_progressLock) { ProcessedItems++; }
+        }
+
+        /// <summary>
+        /// Thread-safe total increment. Jobs are enqueued from a different thread than the
+        /// consumers that increment the processed count.
+        /// </summary>
+        public void IncrementTotalItems()
+        {
+            lock (_progressLock) { TotalItems++; }
+        }
 
         [RelayCommand]
         private void CopyJobLogToClipboard()
@@ -83,7 +106,9 @@ namespace RommStar.Core.Sync
             // fallback to a direct add, otherwise marshal to the main UI thread.
             if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
             {
-                Application.Current.Dispatcher.Invoke(() => SyncLogs.Add(logLine));
+                // Fire-and-forget: a synchronous Invoke here would make every download thread
+                // wait on the UI thread, throttling the concurrent consumers.
+                Application.Current.Dispatcher.BeginInvoke(new Action(() => SyncLogs.Add(logLine)));
             }
             else
             {

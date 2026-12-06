@@ -8,6 +8,7 @@ using RommStar.Core.Sync;
 using System.Diagnostics;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
@@ -173,7 +174,7 @@ namespace RommStar.Core.Services
                 sb.Append($"\r\n\r\nRom files will download in the background, persisting across Launchbox sessions.");
             }
             _notificationService.SendInfoNotification(sb.ToString(), duration: 2, alsoLog: false);
-           
+
             return $"RomM Sync Started Successfully";
         }
 
@@ -195,7 +196,7 @@ namespace RommStar.Core.Services
             bool iGameUpdated = false;
             foreach (var file in filesToDelete)
             {
-                if (File.Exists(file) && Path.GetFileNameWithoutExtension( file) != "Game Installation Required")
+                if (File.Exists(file) && Path.GetFileNameWithoutExtension(file) != "Game Installation Required")
                 {
                     try
                     {
@@ -220,34 +221,26 @@ namespace RommStar.Core.Services
             PluginHelper.DataManager.Save();
             await LaunchboxViewsHelper.UpdatePlayButtonUi(game);
 
-            if (PluginHelper.StateManager.IsBigBox)
+            if (PluginHelper.StateManager.IsBigBox && _settingsService.Settings.BigBoxShowInstalledPopup)
             {
                 // Do Bigbox Notification
-                if (_settingsService.Settings.BigBoxShowInstalledPopup)
-                {
-                    BigBoxGlobalOverlayHelper.ShowMessage($"{game.Title} ({game.Platform}) Uninstalled successfully.");
-                }
+                BigBoxGlobalOverlayHelper.ShowMessage($"{game.Title} ({game.Platform}) Uninstalled successfully.");
+
             }
             else
             {
-                // Do Launchbox notification
-                await LaunchboxViewsHelper.SoftRefreshUi();
+                // Do Launchbox notification + refresh UI
                 _notificationService.SendInfoNotification($"Game successfully Uninstalled: {game.Title}");
+                await LaunchboxViewsHelper.SoftRefreshUi();
             }
-
-
-
         }
 
-     
+
 
 
         public async Task InstallGameOnDemandAsync(IGame game)
         {
-            //ILaunchBoxMainViewModel lbvm = PluginHelper.LaunchBoxMainViewModel;
-            //IBigBoxMainViewModel bbvm = PluginHelper.BigBoxMainViewModel;
-
-            //lbvm.SetProperty("TaskbarState", System.Windows.Shell.TaskbarItemProgressState.Indeterminate);
+            _loggingService.Log($"Starting InstallGameOnDemand process for game: {game.Title} ({game.Platform})");
 
             // Declare this outside the try block so the catch block can see it for cleanup
             string targetZipPath = string.Empty;
@@ -257,9 +250,12 @@ namespace RommStar.Core.Services
                 var rommIdField = game.GetAllCustomFields().FirstOrDefault(f => f.Name == "Romm_RomIds");
                 if (rommIdField == null || string.IsNullOrWhiteSpace(rommIdField.Value))
                 {
-                    Debug.WriteLine($"[VIP Install] No romm_RomIds found for {game.Title}. Aborting.");
+                    _loggingService.Log($"ERROR: [VIP Install] No romm_RomIds found for {game.Title}. Aborting.");
                     return;
                 }
+
+                // _loggingService.Log($"", Primitives.LoggingLevel.Verbose);
+
 
                 List<int> rommIdsToDownload = rommIdField.Value
                     .Split(',')
@@ -267,12 +263,23 @@ namespace RommStar.Core.Services
                     .Where(id => id > 0)
                     .ToList();
 
-                if (rommIdsToDownload.Count == 0) return;
+
+                if (rommIdsToDownload.Count == 0)
+                {
+                    _loggingService.Log($"[WARNING] No RommIds recorded against the Game. Aborting Install.");
+                    return;
+                }
+                else
+                {
+                    _loggingService.Log($"Game RommIds retrieved: {String.Join(",", rommIdsToDownload)}", Primitives.LoggingLevel.Verbose);
+                }
 
                 var queue = _settingsService.Settings.RomDownloadQueue;
                 var existingQueuedItem = queue.FirstOrDefault(q => q.LaunchboxId == game.Id);
                 if (existingQueuedItem != null)
                 {
+                    _loggingService.Log($"This Game already in RomMStar download queue. Removing it from the queue to download it on-demand.",
+                        Primitives.LoggingLevel.Verbose);
                     queue.Remove(existingQueuedItem);
                     _settingsService.Save();
                 }
@@ -281,7 +288,12 @@ namespace RommStar.Core.Services
                                     pss.LaunchboxPlatformName == game.Platform).RommServerId;
 
                 var activeServer = _settingsService.Settings.RommServers.FirstOrDefault(s => s.Id == serverId);
-                if (activeServer == null) return;
+                if (activeServer == null)
+                {
+                    _loggingService.Log($"[WARNING] Either the RomM Server ID could not be discerned or a Server of this ID could not be found in the Server list." +
+                        $" Aborting Install.");
+                    return;
+                }
 
                 var platExtSyncSetts = _settingsService.Settings.PlatformSyncSettings.FirstOrDefault(pss =>
                         pss.LaunchboxPlatformName == game.Platform)?.ExtendedSyncSettings;
@@ -302,19 +314,29 @@ namespace RommStar.Core.Services
                 // POPULATE THE SCOPED VARIABLE HERE
                 targetZipPath = Path.Combine(tempDir, $"onDemand_{game.Id}_{Guid.NewGuid()}.zip");
 
+                _loggingService.Log($"Temp download zip path determined: {targetZipPath}.", Primitives.LoggingLevel.Verbose);
+
+                _loggingService.Log($"Getting the RomM rom details via API on server: {activeServer.ServerName}.", Primitives.LoggingLevel.Verbose);
                 var apiReturn = await _rommService.GetRomDetailsAsync(activeServer, rommIdsToDownload[0]);
-                if (!apiReturn.IsSuccess) return;
+                if (!apiReturn.IsSuccess)
+                {
+                    _loggingService.Log($"[WANRING] API query unsuccessful. Aborting. Details: {apiReturn.FailureReason}, {apiReturn.HttpResponse}, " +
+                        $"{apiReturn.ExceptionMessage}");
+                    return;
+                }
 
                 RomDTO firstRomDTO = apiReturn.Data;
                 string platformStub = firstRomDTO.PlatformStub;
 
                 // Pass the live cancellation token to the stream!
+                _loggingService.Log($"Starting the romm download process via RommService...", Primitives.LoggingLevel.Verbose);
                 string downloadApiReturn = await _rommService.DownloadRomsToDiskAsync(activeServer, rommIdsToDownload, targetZipPath, _onDemandCts.Token);
 
                 bool success = string.IsNullOrEmpty(downloadApiReturn);
 
                 if (success && File.Exists(targetZipPath))
                 {
+                    _loggingService.Log($"File/s downloaded succesfully to: [{targetZipPath}]", Primitives.LoggingLevel.Verbose);
                     var vipBatchItem = new RomQueueItem
                     {
                         LaunchboxId = game.Id,
@@ -339,43 +361,64 @@ namespace RommStar.Core.Services
                     };
 
                     // Pass the live cancellation token to the extraction method!
+                    _loggingService.Log($"Starting roms unzip process via LaunchboxDataService", Primitives.LoggingLevel.Verbose);
                     await _launchboxDataService.UnzipRomsAndUpdateIGamesBatchAsync(targetZipPath, new List<RomQueueItem> { vipBatchItem }, _onDemandCts.Token, false);
 
-                    try { File.Delete(targetZipPath); } catch { }
+                    try
+                    {
+                        File.Delete(targetZipPath);
+                        _loggingService.Log($"Temporary zip file deleted successfully", Primitives.LoggingLevel.Verbose);
+                    }
+                    catch (Exception ex)
+                    {
+                        _loggingService.Log($"[ERROR] Could not delete temporary zip file: {ex.Message}");
+                    }
                 }
                 else
                 {
-                    //lbvm.SetProperty("TaskbarState", System.Windows.Shell.TaskbarItemProgressState.Error);
-                    _notificationService.SendErrorNotification($"Unknown Error installing {game.Title} ({game.Platform})");
+                    _loggingService.Log($"[ERROR] Could not download rom/s to local disk. Setting Game.Status to 'Not Installed'. Error: {downloadApiReturn}");
+                    _notificationService.SendErrorNotification($"Error installing {game.Title} ({game.Platform}): {downloadApiReturn}");
                     game.Status = "Not Installed";
+                    game.Installed = false;
                 }
 
                 PluginHelper.DataManager.Save();
+                _loggingService.Log($"[SUCCESS] {game.Title} ({game.Platform}) Installed successfully.");
                 _notificationService.SendInfoNotification($"{game.Title} ({game.Platform}) Installed", 1);
-                //lbvm.SetProperty("TaskbarState", System.Windows.Shell.TaskbarItemProgressState.None);
             }
             catch (OperationCanceledException)
             {
                 // Caught when LaunchBox shuts down mid-download.
-                Debug.WriteLine($"[OnDemand Install] Installation of {game.Title} aborted due to application shutdown.");
-
+                _loggingService.Log($"[WARNING] Installation of {game.Title} aborted due to launchbox shutdown. Setting game Install and Status to Not Installed." +
+                    $" Attempting to delete temp file...");
                 game.Status = "Not Installed"; // Add this line to reset UI state
                 game.Installed = false;
 
                 // Clean up the partial zip file!
                 if (!string.IsNullOrEmpty(targetZipPath) && File.Exists(targetZipPath))
                 {
-                    try { File.Delete(targetZipPath); } catch { }
+                    try
+                    {
+                        File.Delete(targetZipPath);
+                        _loggingService.Log($"Temp files deleted successfully.", Primitives.LoggingLevel.Verbose);
+                    }
+                    catch (Exception ex)
+                    {
+                        _loggingService.Log($"[WARNING] Could not delete temp files: {ex.Message}");
+                    }
                 }
             }
             catch (Exception ex)
             {
                 //lbvm.SetProperty("TaskbarState", System.Windows.Shell.TaskbarItemProgressState.Error);
+                _loggingService.Log($"[ERROR] Could not install game. Setting game status to Not Installed. : [{ex.Message}]");
                 game.Status = "Not Installed";
+                game.Installed = false;
                 _notificationService.SendErrorNotification($"Error installing {game.Title} ({game.Platform}): {ex.Message}", 2);
             }
             finally
             {
+                _loggingService.Log($"Restoring Game's emulator to stored canon values.", Primitives.LoggingLevel.Verbose);
                 RestoreGameLaunchEmulatorExe();
             }
         }
@@ -388,7 +431,7 @@ namespace RommStar.Core.Services
             //if (PluginHelper.BigBoxMainViewModel.)
 
             if (selectedGames != null && selectedGames.Count() > 0)
-            {                          
+            {
                 await LaunchboxViewsHelper.UpdatePlayButtonUi(selectedGames[0]);
             }
         }
@@ -397,12 +440,19 @@ namespace RommStar.Core.Services
 
         internal void RestoreGameLaunchEmulatorExe()
         {
+            _loggingService.Log($"Emulator restore routine starting", Primitives.LoggingLevel.Verbose);
+
             if (_lastGameLaunchEmulator != null && _lastEmulatorApplicationPath != Constants.DummyEmulatorExe)
             {
-                _loggingService.Log($"Restoring Emulator from dummy to exe and mcd line: [{_lastEmulatorApplicationPath}], [{_lastEmulatorCmdLine}]");
                 _lastGameLaunchEmulator.ApplicationPath = _lastEmulatorApplicationPath;
                 _lastGameLaunchEmulator.CommandLine = _lastEmulatorCmdLine;
                 PluginHelper.DataManager.Save();
+                _loggingService.Log($"Stored emulator path is not Dummy Emulator. Restored Emulator from stored exe and cmd line: " +
+                    $"[{_lastEmulatorApplicationPath}], [{_lastEmulatorCmdLine}]", Primitives.LoggingLevel.Verbose);
+            }
+            else
+            {
+                _loggingService.Log($"[WARNING] Stored emulator path is null or the dummy Emulator. Not restoring.");
             }
         }
 
@@ -430,9 +480,10 @@ namespace RommStar.Core.Services
 
             if (game == null && additionalApplication == null) return;
 
-            _loggingService.Log($"Game Launching: Before Launch operations for: Game: {game?.Title}, Emulator: {emulator?.Title}, " +
+            _loggingService.Log($"Game Launching: Starting Before Launch operations for: Game: {game?.Title}, Emulator: {emulator?.Title}, " +
                 $"AdditionalApp: {additionalApplication?.ApplicationPath}");
 
+            //_loggingService.Log("Doing any Emulator manipulation to manage Installing games", Primitives.LoggingLevel.Verbose);
 
             // Check that game's emulator has not been set to the DummyEmulatorExe as a 
             // result of game Installation logic failing
@@ -442,20 +493,19 @@ namespace RommStar.Core.Services
                 {
                     if (PluginHelper.StateManager.IsBigBox == false)
                     {
-                        // Show in Launchbox                       
+                        string uFeedback = $"It appears that this Platform's emulator has been set to an operational file used by RommStar. " +
+                            $"You will need to re-instate the correct Application Path and Cmd Line for this emulator: {emulator.Title}";
 
-                        _notificationService.SendErrorNotification($"It appears that this game's emulator has been set to an operational file used by RommStar. " +
-                            $"You will need to re-instate the correct Application Path and Cmd Line for this emulator: {emulator.Title}", 2);
+                        _notificationService.SendErrorNotification(uFeedback, 2);
 
-                        //TODO: ALSO LOG TO FILE OR ROMM LOG
-
-                        //MessageBox.Show($"It appears that this game's emulator has been set to an operational file used by RommStar. " +
-                        //    $"You will need to re-instate the correct Application Path for this emulator: {emulator.Title}",
-                        //    "RommStar Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        _loggingService.Log($"ERROR: {uFeedback}");
                     }
                 }
-                else
+                else if (game?.Installed == false && game.Status != "Installing")
                 {
+                    _loggingService.Log($"Likely Game Installation required. Temporarily storing the emulator set for this Platform in lieu of a dummy being used. Presently:" +
+                        $" {emulator.Title} ({emulator.ApplicationPath})", Primitives.LoggingLevel.Verbose);
+
                     _lastEmulatorApplicationPath = emulator.ApplicationPath; // order important here - beware emulator.ApplicationPath = Constants.DummyEmulatorExe;
                     _lastEmulatorCmdLine = emulator.CommandLine;
                     _lastGameLaunchEmulator = emulator;
@@ -469,25 +519,38 @@ namespace RommStar.Core.Services
             // This covers both main roms and sibling roms/additional applications
             if (game?.Installed == false && game.Status != "Installing")
             {
-
+                _loggingService.Log($"Game not Installed or Installing. Doing linked operations (Download rom from Romm)");
                 // Update any additional apps to also read updating
                 foreach (var app in apps)
                 {
+                    _loggingService.Log($"Changing Game Additional Application status to 'Installing'. App: {app.Name}({app.ApplicationPath})",
+                        Primitives.LoggingLevel.Verbose);
+
                     app.Status = "Installing";
                     //app.ApplicationPath = Constants.DummyEmulatorExe;
                 }
 
+                _loggingService.Log($"Changing Game status to 'Installing'.", Primitives.LoggingLevel.Verbose);
+
                 game.Status = "Installing";
 
                 // Change Launchbox "Play" button to "Installing" animation.
+                _loggingService.Log($"Updating Play button to show Installing status.", Primitives.LoggingLevel.Verbose);
                 _ = LaunchboxViewsHelper.UpdatePlayButtonUi(game); // no await b/c fire and forget
 
                 // Now set the emulator to an essentially empty exe to fake game launch
                 // (No game launch cancel facility in LB sadly)
                 if (emulator != null || apps.Count() > 0)
                 {
+                    _loggingService.Log($"Changing Emulator + cmd line to Dummy process given not booting Game.", Primitives.LoggingLevel.Verbose);
                     emulator.ApplicationPath = Constants.DummyEmulatorExe;
                     emulator.CommandLine = Constants.DummyEmulatorCmd;
+                }
+
+                if (additionalApplication != null)
+                {
+                    additionalApplication.ApplicationPath = "Plugins\\RommStar\\Game Installation Required";
+                    PluginHelper.DataManager.Save();
                 }
 
 
@@ -495,34 +558,43 @@ namespace RommStar.Core.Services
 
                 if (PluginHelper.StateManager.IsBigBox)
                 {
-                    game.Status = "Installing";
-
-                    _ = LaunchboxViewsHelper.UpdatePlayButtonUi(game); // updates button to "Installing..."
+                    _loggingService.Log($"Is in BigBox UI. Awaiting Install Game on demand...", Primitives.LoggingLevel.Verbose);
 
                     await InstallGameOnDemandAsync(game);
+
+                    _loggingService.Log($"Install Game on demand completed. Updating Play button...", Primitives.LoggingLevel.Verbose);
 
                     _ = LaunchboxViewsHelper.UpdatePlayButtonUi(game); // updates button to "Play" on successfull Install
 
                     if (_settingsService.Settings.BigBoxShowInstalledPopup)
                     {
+                        _loggingService.Log($"Notify in Bigbox is true in settings. Update user.", Primitives.LoggingLevel.Verbose);
                         BigBoxGlobalOverlayHelper.ShowMessage($"{game.Title} ({game.Platform}) Installed.");
                     }
                 }
                 else
                 {
+                    // fire and forget
+                    _loggingService.Log($"Is in Launchbox UI. Fire and forget Install Game on demand...", Primitives.LoggingLevel.Verbose);
                     _ = Task.Run(() => InstallGameOnDemandAsync(game));
                 }
+            }
+            else
+            {
+                _loggingService.Log($"Game Installed state = true or indeterminate (essentially true given LB conventions). Normal LB launch game routines left to fire.");
+                _loggingService.Log($"Emulator details at launch: {emulator.Title} [{emulator.ApplicationPath}]");
             }
 
             // This covers user launching AdditionalApp directly form UI whilst game is installing.
             // Also covers the new AdditioanlApps system as of LB 14.0, which now also covers docs, links, versions and apps!
             if (emulator != null && additionalApplication != null && additionalApplication.Installed != true)
             {
+                _loggingService.Log($"Game's Additional Application not null and is not Installed. Setting Emulator to dummy. " +
+                    $"Additional app: {additionalApplication.Name} ({additionalApplication.ApplicationPath})");
+
                 emulator.ApplicationPath = Constants.DummyEmulatorExe;
                 emulator.CommandLine = Constants.DummyEmulatorCmd;
             }
-
-            //throw new OperationCanceledException("RommStar cancelled the launch as is installing the game.");
         }
     }
 }

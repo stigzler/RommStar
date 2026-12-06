@@ -1,12 +1,12 @@
 {
   "profiles": {
-    "PluginDebug": {
-      "commandName": "Executable",
-      "executablePath": "C:\\Users\\stigz\\LaunchboxDEV\\LaunchBox\\Core\\LaunchBox.exe"
-    },
     "BigBoxDebug": {
       "commandName": "Executable",
       "executablePath": "C:\\Users\\stigz\\LaunchboxDEV\\LaunchBox\\Core\\BigBox.exe"
+    },
+    "LaunchboxDebug": {
+      "commandName": "Executable",
+      "executablePath": "C:\\Users\\stigz\\LaunchboxDEV\\LaunchBox\\Core\\LaunchBox.exe"
     }
   }
 }

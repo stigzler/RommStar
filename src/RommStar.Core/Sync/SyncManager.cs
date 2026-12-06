@@ -30,6 +30,11 @@ namespace RommStar.Core.Sync
     public class SyncManager
     {
         /// <summary>
+        /// Number of concurrent consumers draining the file download queue.
+        /// </summary>
+        private const int FileDownloadConcurrency = 8;
+
+        /// <summary>
         /// Tracks remaining active masterSiblingRomDtoFile counts per platform to enforce strict sequential progression
         /// </summary>
         private readonly ConcurrentDictionary<Guid, int> _activeFileCounters = new();
@@ -67,13 +72,25 @@ namespace RommStar.Core.Sync
         public SyncManager(RommServer initialServer, RommService rommService, LaunchboxDataService launchboxService, SettingsService settingsService,
             NotificationService notificationService, LoggingService loggingService)
         {
-            // Thread-safe client initialization without global default authorization headers
-            _client = new HttpClient();
+            // Thread-safe client initialization without global default authorization headers.
+            // Downloads run concurrently, so the pool must be wide enough that requests don't
+            // queue behind each other waiting for a free connection.
+            _client = new HttpClient(new SocketsHttpHandler
+            {
+                MaxConnectionsPerServer = FileDownloadConcurrency * 2,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(10)
+            });
             ActiveServer = initialServer;
 
             // Kick off long-running infrastructure daemons
             _ = Task.Run(StartPlatformQueueProcessorAsync);
-            _ = Task.Run(StartFileQueueProcessorAsync);
+
+            // Several consumers drain the same channel. A single consumer serialises every
+            // download, so one large asset (video/manual) blocks everything queued behind it.
+            for (int i = 0; i < FileDownloadConcurrency; i++)
+            {
+                _ = Task.Run(StartFileQueueProcessorAsync);
+            }
 
             _rommService = rommService;
             _launchboxService = launchboxService;
@@ -274,7 +291,7 @@ namespace RommStar.Core.Sync
             //_loggingService.Log($"Request made to enqueue file for download: {job.ToCsv()}", Primitives.LoggingLevel.Verbose);
 
             _activeFileCounters.AddOrUpdate(job.JobId, 1, (key, current) => current + 1);
-            if (job.UiCard != null) job.UiCard.TotalItems++;
+            if (job.UiCard != null) job.UiCard.IncrementTotalItems();
 
             _fileDownloadQueue.Writer.TryWrite(job);
             _loggingService.Log($"File Download Job added: {job.ToCsv(_settingsService.Settings.LoggingRedact)}", Primitives.LoggingLevel.Verbose);
@@ -486,7 +503,7 @@ namespace RommStar.Core.Sync
                         job.UiCard.AddLog($"Downloaded {typeLabel} for [{job.RomName}] ({Path.GetFileName(job.DestinationPath)}) ", PlatformSyncCardVM.LogType.Success);
                     }
 
-                    if (job.UiCard != null) job.UiCard.ProcessedItems++;
+                    if (job.UiCard != null) job.UiCard.IncrementProcessedItems();
                     _activeFileCounters.AddOrUpdate(job.JobId, 0, (key, current) => current - 1);
                 }
             }
@@ -776,7 +793,7 @@ namespace RommStar.Core.Sync
                                         ScheduleMediaDownloads(detailedRomDto, platformTask, chosenProfile, currentServer, targetedIGame);
                                     }
 
-                                    platformTask.UiCard.ProcessedItems++;
+                                    platformTask.UiCard.IncrementProcessedItems();
 
                                 } // END Multi-File Processor
 
@@ -900,7 +917,7 @@ namespace RommStar.Core.Sync
                                         ScheduleMediaDownloads(detailedRomDto, platformTask, chosenProfile, currentServer, targetedIGame);
                                     }
 
-                                    platformTask.UiCard.ProcessedItems++;
+                                    platformTask.UiCard.IncrementProcessedItems();
                                 }
 
 
@@ -996,7 +1013,7 @@ namespace RommStar.Core.Sync
                                         // First check master Sibling rom masterSiblingRomDtoFile is on disk
                                         allRomFilesOnLocalDisk = FileSystemHelper.LocalFilePresent(useSha1InFileChecks, masterRomFileDtoPath, masterRomFileDto.Sha1Hash);
 
-                                        platformTask.UiCard.ProcessedItems++;
+                                        platformTask.UiCard.IncrementProcessedItems();
 
                                         // MUSIC
                                         // Master masterSiblingRomDtoFile present. Now check master masterRomDtoSiblingDto sub files (will be music, NOT any other masterRomDtoSiblingDto roms),
@@ -1367,9 +1384,16 @@ namespace RommStar.Core.Sync
                         $"{absoluteUrl.Replace(server.BaseUrl, "[Base Server]")}";
                 }
 
-                // 4. Safely create target subdirectories if they don't exist yet
+                // 4. Safely create target subdirectories if they don't exist yet. Concurrent
+                //    consumers can race on the same folder, so tolerate creation failures here
+                //    and let the file open below surface any genuine permission problem.
                 var dir = Path.GetDirectoryName(targetPath);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    try { Directory.CreateDirectory(dir); }
+                    catch (IOException) { /* Already created by another consumer */ }
+                    catch (UnauthorizedAccessException) { /* Reported by the file open below */ }
+                }
 
                 // 5. Open the network content stream and pipe it sequentially to your disk
                 using (var sourceStream = await response.Content.ReadAsStreamAsync(cancellationToken))

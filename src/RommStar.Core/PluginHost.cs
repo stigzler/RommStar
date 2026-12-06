@@ -194,7 +194,7 @@ namespace RommStar.Core
                     break;
                 case SystemEventTypes.BigBoxStartupCompleted:
                     BigBoxGlobalOverlayHelper.InitializeGlobalOverlay();
-                    if (_settingsService.Settings.BigBoxInstallBadges) BigBoxRommStarIconsInjector.PatchThemeXaml(_launchboxDataService.BigBoxSettings.Theme);       
+                    if (_settingsService.Settings.BigBoxInstallBadges) BigBoxRommStarIconsInjector.PatchThemeXaml(_launchboxDataService.BigBoxSettings.Theme);
                     _romBatchService.StartService();
                     break;
                 case SystemEventTypes.BigBoxShutdownBeginning:
@@ -252,8 +252,11 @@ namespace RommStar.Core
 
                 case GameLaunchingEvent.AfterExit:
 
-                    // Deal with any Game install logic implemented in GameLaunchingEvent.BeforeLaunch above
-                    _launchboxStateService.RestoreGameLaunchEmulatorExe();
+                    // Only restore emulators if 
+                    //if (game.Installed != true && (game.Status != "Installing" || game.Status != "Not Installed"))
+                    //{
+                    //    _launchboxStateService.RestoreGameLaunchEmulatorExe();
+                    //}
                     break;
             }
 
