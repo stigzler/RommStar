@@ -406,7 +406,9 @@ namespace RommStar.Core.Helpers
 
                                 var overlayContainer = parent.Children.OfType<Border>().FirstOrDefault(x => (string)x.Tag == "InstallingOverlay");
 
-                                if (!isInstalling && installedNull && overlayContainer == null) return;
+                                if (!isInstalling && overlayContainer == null) return;
+
+
 
                                 if (overlayContainer == null && (isInstalling || isUninstalling))
                                 {
@@ -436,7 +438,7 @@ namespace RommStar.Core.Helpers
                                     stackPanel.Children.Add(CreateSpinner());
                                     stackPanel.Children.Add(new TextBlock
                                     {
-                                        Text = "INSTALLING",
+                                        Text =  "INSTALLING",
                                         Foreground = Brushes.White,
                                         FontWeight = FontWeights.Bold,
                                         FontSize = 25,
@@ -510,6 +512,7 @@ namespace RommStar.Core.Helpers
 
             }), System.Windows.Threading.DispatcherPriority.Background);
         }
+
         private static FrameworkElement CreateSpinner()
         {
             // A simple arc path

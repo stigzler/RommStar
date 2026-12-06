@@ -568,7 +568,7 @@ namespace RommStar.Core.Services
                     try
                     {
                         entry.ExtractToFile(fullDestinationPath, overwrite: true);
-                        _loggingService.Log($"File extracted and copied successfully.", Primitives.LoggingLevel.Debug);
+                        _loggingService.Log($"File extracted and copied successfully to: [{fullDestinationPath}]", Primitives.LoggingLevel.Debug);
                     }
                     catch (Exception e)
                     {
@@ -709,7 +709,6 @@ namespace RommStar.Core.Services
                 }
 
                 batchItem.UpdateQueueItemStatus(RomQueueItemStatus.Complete);
-
             }
 
 

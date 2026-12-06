@@ -23,16 +23,19 @@ namespace RommStar.Core.Services
     /// </summary>
     public class LaunchboxStateService
     {
-        private readonly LoggingService _loggingService;
         private readonly LaunchboxDataService _launchboxDataService;
-        private readonly SettingsService _settingsService;
-        private readonly RommService _rommService;
+        private readonly LoggingService _loggingService;
         private readonly NotificationService _notificationService;
+        private readonly RommService _rommService;
+        private readonly SettingsService _settingsService;
         private readonly SyncManager _syncManager;
+        EmulatorSnapshot _gameLaunchEmulatorState;
         private CancellationTokenSource _onDemandCts = new CancellationTokenSource();
 
+        IEmulator _proxyGameLaunchEmulator;
+
         public LaunchboxStateService(LaunchboxDataService launchboxDataService, SettingsService settingsService, RommService rommService,
-                    NotificationService notificationService, SyncManager syncManager, LoggingService loggingService)
+                            NotificationService notificationService, SyncManager syncManager, LoggingService loggingService)
         {
             _launchboxDataService = launchboxDataService;
             _settingsService = settingsService;
@@ -41,203 +44,6 @@ namespace RommStar.Core.Services
             _syncManager = syncManager;
             _loggingService = loggingService;
         }
-
-        string _lastEmulatorApplicationPath;
-        string _lastEmulatorCmdLine;
-        IEmulator _lastGameLaunchEmulator;
-
-        internal void DoShutdownOperations()
-        {
-            _loggingService.Log("Doing shutdown operations. Raising cancellation token for any outstanding processes (eg. download jobs)");
-
-            _onDemandCts.Cancel();
-            // Ensure that any manipulation of the last launch Emulator's application path
-            // as part of the Game Install strategy is restored 
-            RestoreGameLaunchEmulatorExe();
-        }
-
-        /// <summary>
-        /// This is where a user selects Sync Platform from the LB Context menu.
-        /// </summary>
-        /// <param name="launchboxPlatformName"></param>
-        /// <returns></returns>
-        internal async Task<string> SyncPlatform(string launchboxPlatformName)
-        {
-            _loggingService.Log($"Setting up Platform Sync initiated from Launchbox UI for: {launchboxPlatformName}");
-
-            // parameter computation and checks ----------------------------------------------------------
-
-            string errorPrefix = $"ERROR: Could not start RomM Sync for [{launchboxPlatformName}]";
-            string resultText = String.Empty;
-
-            // platform
-            IPlatform platform = PluginHelper.DataManager.GetPlatformByName(launchboxPlatformName);
-            if (platform == null)
-            {
-                resultText = $"{errorPrefix}. Could not retrieve the Launchbox Platform";
-                _notificationService.SendErrorNotification(resultText, alsoLog: true);
-                return resultText;
-            }
-
-            if (_syncManager.PlatformQueuedAndIncomplete(platform.Name))
-            {
-                resultText = $"{errorPrefix}. A Sync Job for this Platform is already in the queue.";
-                _notificationService.SendErrorNotification(resultText, alsoLog: true);
-                return resultText;
-            }
-
-            // platform roms folder
-            string platformRomsFolder = _launchboxDataService.GetLaunchboxRomsFolderPath(launchboxPlatformName);
-            if (string.IsNullOrEmpty(platformRomsFolder))
-            {
-                resultText = $"{errorPrefix}. Could not determine Platform Rom folder or it does not exist";
-                _notificationService.SendErrorNotification(resultText, duration: 2, alsoLog: true);
-                return resultText;
-            }
-
-            // sync settings
-            var platformSyncSettings = _settingsService.Settings.PlatformSyncSettings.FirstOrDefault(pss => pss.LaunchboxPlatformName == launchboxPlatformName);
-            if (platformSyncSettings == null)
-            {
-                resultText = $"{errorPrefix}. Could not find Sync settings for this platform. " +
-                    $"Have you set them up in [Tools > RommStar]?";
-                _notificationService.SendErrorNotification(resultText, duration: 2, alsoLog: true);
-                return resultText;
-            }
-
-            // RomM server
-            string romServerId = platformSyncSettings.RommServerId;
-            RommServer rommServer = (RommServer)_settingsService.Settings.RommServers.Where(rs => rs.Id == romServerId).FirstOrDefault();
-            if (rommServer == null)
-            {
-                resultText = $"{errorPrefix}. This platform's RomM server not in the RommStar Server list. " +
-                    $"Platform may be linked with an old/deleted server.";
-                _notificationService.SendErrorNotification(resultText, duration: 2, alsoLog: true);
-                return resultText;
-            }
-
-            List<int> rommPlatformIds = platformSyncSettings.RommServerPlatforms.Select(p => p.RommId).ToList();
-            if (rommPlatformIds.Count == 0)
-            {
-                resultText = $"{errorPrefix}. No RomM platforms set against this Launchbox Platform in Sync Settings. " +
-                    $"Amend via [Tools > RomM > Platforms].";
-                _notificationService.SendErrorNotification(resultText, duration: 2, alsoLog: true);
-                return resultText;
-            }
-
-            ExtendedSyncSettings resolvedExtSyncSettings = platformSyncSettings.ExtendedSyncSettings.ApplySettings ?
-                                                            platformSyncSettings.ExtendedSyncSettings : _settingsService.Settings.GlobalExtendedSyncSettings;
-
-            if (platformSyncSettings.ExtendedSyncSettings.ApplySettings) _loggingService.Log("Platform Sync settings being used given platform override enabled");
-            else _loggingService.Log("Global Sync settings being used given platform override disabled");
-
-            IPlatformFolder[] mediaFolders = platform.GetAllPlatformFolders();
-
-            string platformDefaultEmulatorID = _launchboxDataService.GetPlatformDefaultEmulatorID(launchboxPlatformName);
-
-            if (string.IsNullOrEmpty(platformDefaultEmulatorID))
-            {
-                resultText = $"WARNING: Whilst starting RomM Sync for {launchboxPlatformName} no default emulator was" +
-                    $" found for this Platform. This will mean all imported games will have no emulator set. Consider setting this and re-syncing.";
-                _notificationService.SendErrorNotification(resultText,
-                    duration: 2, alsoLog: true);
-            }
-
-            var apiQuery = await _rommService.GetRommPlatformsAsync(rommServer);
-            if (!apiQuery.IsSuccess)
-            {
-                resultText = $"{errorPrefix}. Error communicating with rom server [{rommServer.ServerName}]. " +
-                    $"Reason: [{apiQuery.FailureReason}]. Any Exception: [{apiQuery.ExceptionMessage}].  Http response: [{apiQuery.HttpResponse}] ";
-                _notificationService.SendErrorNotification(resultText, duration: 2, alsoLog: true);
-                return resultText;
-            }
-
-            var lbPlatformRommPlatforms = ((List<PlatformDTO>)apiQuery.Data).Where(rp => rommPlatformIds.Contains(rp.RommId)).ToList();
-
-            int? combinedRomCount = lbPlatformRommPlatforms.Sum(p => p.RomCount);
-
-            // Do Sync
-
-            // TODO: Need to check somewhere above that there isn't already a sync ongoing for the platform. Prevent overlapping syncs.
-
-            await _syncManager?.EnqueuePlatformSync(launchboxPlatformName, platformRomsFolder, mediaFolders, platformDefaultEmulatorID, rommPlatformIds,
-                resolvedExtSyncSettings, rommServer, combinedRomCount, notifyLaunchboxOnMeatadataDone: true);
-
-            _loggingService.Log($"Started RomM sync for [{launchboxPlatformName}]. Sync Profile being used: [{resolvedExtSyncSettings.SyncProfile}]");
-
-            StringBuilder sb = new StringBuilder($"Started RomM sync for [{launchboxPlatformName}]:\r\n" +
-                $"{resolvedExtSyncSettings.SyncProfile.GetCustomName()}.");
-            if (resolvedExtSyncSettings.SyncProfile == SyncProfileTypes.UpdateMetadata_DownloadRom_DownloadMedia ||
-                resolvedExtSyncSettings.SyncProfile == SyncProfileTypes.UpdateMetadata_DownloadRom ||
-                resolvedExtSyncSettings.SyncProfile == SyncProfileTypes.DownloadRom)
-            {
-                sb.Append($"\r\n\r\nRom files will download in the background, persisting across Launchbox sessions.");
-            }
-            _notificationService.SendInfoNotification(sb.ToString(), duration: 2, alsoLog: false);
-
-            return $"RomM Sync Started Successfully";
-        }
-
-
-        public async Task UninstallGame(IGame game)
-        {
-            _loggingService.Log($"Uninstall Game request received: [{game.Title}]");
-
-            List<string> filesToDelete = new List<string>();
-
-            filesToDelete.Add(game.ApplicationPath);
-
-            foreach (var additionalApp in game?.GetAllAdditionalApplications().Where(app => app.Section() == "Version"))
-            {
-                if (!filesToDelete.Contains(additionalApp.ApplicationPath))
-                    filesToDelete.Add(additionalApp.ApplicationPath);
-            }
-
-            bool iGameUpdated = false;
-            foreach (var file in filesToDelete)
-            {
-                if (File.Exists(file) && Path.GetFileNameWithoutExtension(file) != "Game Installation Required")
-                {
-                    try
-                    {
-                        File.Delete(file);
-                        _loggingService.Log($"File deleted successfully: [{file}]");
-                        if (!iGameUpdated)
-                        {
-                            game.Installed = false;
-                            game.Status = "Not Installed";
-                            game.ApplicationPath = Constants.RomPlaceholder;
-                            iGameUpdated = true;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        _loggingService.Log($"Could not delete file: [{file}]. Exception: {ex.Message}");
-
-                    }
-                }
-            }
-
-            PluginHelper.DataManager.Save();
-            await LaunchboxViewsHelper.UpdatePlayButtonUi(game);
-
-            if (PluginHelper.StateManager.IsBigBox && _settingsService.Settings.BigBoxShowInstalledPopup)
-            {
-                // Do Bigbox Notification
-                BigBoxGlobalOverlayHelper.ShowMessage($"{game.Title} ({game.Platform}) Uninstalled successfully.");
-
-            }
-            else
-            {
-                // Do Launchbox notification + refresh UI
-                _notificationService.SendInfoNotification($"Game successfully Uninstalled: {game.Title}");
-                await LaunchboxViewsHelper.SoftRefreshUi();
-            }
-        }
-
-
-
-
         public async Task InstallGameOnDemandAsync(IGame game)
         {
             _loggingService.Log($"Starting InstallGameOnDemand process for game: {game.Title} ({game.Platform})");
@@ -423,42 +229,75 @@ namespace RommStar.Core.Services
             }
         }
 
-
-        internal async Task OnGameSelectionChanged()
+        public async Task UninstallGame(IGame game)
         {
-            var selectedGames = PluginHelper.StateManager.GetAllSelectedGames();
+            _loggingService.Log($"Uninstall Game request received: [{game.Title}]");
 
-            //if (PluginHelper.BigBoxMainViewModel.)
+            List<string> filesToDelete = new List<string>();
 
-            if (selectedGames != null && selectedGames.Count() > 0)
+            filesToDelete.Add(game.ApplicationPath);
+
+            foreach (var additionalApp in game?.GetAllAdditionalApplications().Where(app => app.Section() == "Version"))
             {
-                await LaunchboxViewsHelper.UpdatePlayButtonUi(selectedGames[0]);
+                if (!filesToDelete.Contains(additionalApp.ApplicationPath))
+                    filesToDelete.Add(additionalApp.ApplicationPath);
             }
-        }
 
-
-
-        internal void RestoreGameLaunchEmulatorExe()
-        {
-            _loggingService.Log($"Emulator restore routine starting", Primitives.LoggingLevel.Verbose);
-
-            if (_lastGameLaunchEmulator != null && _lastEmulatorApplicationPath != Constants.DummyEmulatorExe)
+            bool iGameUpdated = false;
+            foreach (var file in filesToDelete)
             {
-                _lastGameLaunchEmulator.ApplicationPath = _lastEmulatorApplicationPath;
-                _lastGameLaunchEmulator.CommandLine = _lastEmulatorCmdLine;
-                PluginHelper.DataManager.Save();
-                _loggingService.Log($"Stored emulator path is not Dummy Emulator. Restored Emulator from stored exe and cmd line: " +
-                    $"[{_lastEmulatorApplicationPath}], [{_lastEmulatorCmdLine}]", Primitives.LoggingLevel.Verbose);
+                if (File.Exists(file) && Path.GetFileNameWithoutExtension(file) != "Game Installation Required")
+                {
+                    try
+                    {
+                        File.Delete(file);
+                        _loggingService.Log($"File deleted successfully: [{file}]");
+                        if (!iGameUpdated)
+                        {
+                            game.Installed = false;
+                            game.Status = "Not Installed";
+                            game.ApplicationPath = Constants.RomPlaceholder;
+                            iGameUpdated = true;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _loggingService.Log($"Could not delete file: [{file}]. Exception: {ex.Message}");
+
+                    }
+                }
+            }
+
+            PluginHelper.DataManager.Save();
+            await LaunchboxViewsHelper.UpdatePlayButtonUi(game);
+
+            if (PluginHelper.StateManager.IsBigBox && _settingsService.Settings.BigBoxShowInstalledPopup)
+            {
+                // Do Bigbox Notification
+                BigBoxGlobalOverlayHelper.ShowMessage($"{game.Title} ({game.Platform}) Uninstalled successfully.");
+
             }
             else
             {
-                _loggingService.Log($"[WARNING] Stored emulator path is null or the dummy Emulator. Not restoring.");
+                // Do Launchbox notification + refresh UI
+                _notificationService.SendInfoNotification($"Game successfully Uninstalled: {game.Title}");
+                await LaunchboxViewsHelper.SoftRefreshUi();
             }
         }
 
+        internal void DoShutdownOperations()
+        {
+            _loggingService.Log("Doing shutdown operations. Raising cancellation token for any outstanding processes (eg. download jobs)");
+
+            _onDemandCts.Cancel();
+            // Ensure that any manipulation of the last launch Emulator's application path
+            // as part of the Game Install strategy is restored 
+            RestoreGameLaunchEmulatorExe();
+        }
+
         internal async Task OnAfterLaunch(IGame game,
-                                            IAdditionalApplication app,
-                                            IEmulator emulator)
+                                                    IAdditionalApplication app,
+                                                    IEmulator emulator)
         {
             //Debug.WriteLine($"{game.CommandLine}");
         }
@@ -506,9 +345,8 @@ namespace RommStar.Core.Services
                     _loggingService.Log($"Likely Game Installation required. Temporarily storing the emulator set for this Platform in lieu of a dummy being used. Presently:" +
                         $" {emulator.Title} ({emulator.ApplicationPath})", Primitives.LoggingLevel.Verbose);
 
-                    _lastEmulatorApplicationPath = emulator.ApplicationPath; // order important here - beware emulator.ApplicationPath = Constants.DummyEmulatorExe;
-                    _lastEmulatorCmdLine = emulator.CommandLine;
-                    _lastGameLaunchEmulator = emulator;
+                    _gameLaunchEmulatorState = EmulatorSnapshot.From(emulator);
+                    _proxyGameLaunchEmulator = emulator;
                 }
             }
 
@@ -545,12 +383,16 @@ namespace RommStar.Core.Services
                     _loggingService.Log($"Changing Emulator + cmd line to Dummy process given not booting Game.", Primitives.LoggingLevel.Verbose);
                     emulator.ApplicationPath = Constants.DummyEmulatorExe;
                     emulator.CommandLine = Constants.DummyEmulatorCmd;
+                    emulator.UseStartupScreen = false;
+                    emulator.DisableShutdownScreen = true;
+                    emulator.HideMouseCursorInGame = false;
+                    emulator.ForceFrontendFocusOnShutdown = false;
                 }
 
                 if (additionalApplication != null)
                 {
-                    additionalApplication.ApplicationPath = "Plugins\\RommStar\\Game Installation Required";
-                    PluginHelper.DataManager.Save();
+                    //additionalApplication.ApplicationPath = "Plugins\\RommStar\\Game Installation Required";
+                    // PluginHelper.DataManager.Save();
                 }
 
 
@@ -594,6 +436,183 @@ namespace RommStar.Core.Services
 
                 emulator.ApplicationPath = Constants.DummyEmulatorExe;
                 emulator.CommandLine = Constants.DummyEmulatorCmd;
+                emulator.UseStartupScreen = false;
+                emulator.DisableShutdownScreen = true;
+                emulator.HideMouseCursorInGame = false;
+                emulator.ForceFrontendFocusOnShutdown = false;
+            }
+        }
+
+        internal async Task OnGameSelectionChanged()
+        {
+            var selectedGames = PluginHelper.StateManager.GetAllSelectedGames();
+
+            if (selectedGames != null && selectedGames.Count() > 0)
+            {
+                await LaunchboxViewsHelper.UpdatePlayButtonUi(selectedGames[0]);
+            }
+        }
+
+        internal void RestoreGameLaunchEmulatorExe()
+        {
+            _loggingService.Log($"Emulator restore routine starting", Primitives.LoggingLevel.Verbose);
+
+            if (_proxyGameLaunchEmulator != null && _gameLaunchEmulatorState != null &&
+                _gameLaunchEmulatorState.ApplicationPath != Constants.DummyEmulatorExe)
+            {
+                _gameLaunchEmulatorState.RestoreTo(_proxyGameLaunchEmulator);
+
+                PluginHelper.DataManager.Save();
+
+                _loggingService.Log($"Stored emulator path is not Dummy Emulator. Restored Emulator from stored exe and cmd line: " +
+                    $"[{_gameLaunchEmulatorState.ApplicationPath}], [{_gameLaunchEmulatorState.CommandLine}]", Primitives.LoggingLevel.Verbose);
+            }
+            else
+            {
+                _loggingService.Log($"[WARNING] Stored emulator path is null or the dummy Emulator. Not restoring.");
+            }
+        }
+
+        /// <summary>
+        /// This is where a user selects Sync Platform from the LB Context menu.
+        /// </summary>
+        /// <param name="launchboxPlatformName"></param>
+        /// <returns></returns>
+        internal async Task<string> SyncPlatform(string launchboxPlatformName)
+        {
+            _loggingService.Log($"Setting up Platform Sync initiated from Launchbox UI for: {launchboxPlatformName}");
+
+            // parameter computation and checks ----------------------------------------------------------
+
+            string errorPrefix = $"ERROR: Could not start RomM Sync for [{launchboxPlatformName}]";
+            string resultText = String.Empty;
+
+            // platform
+            IPlatform platform = PluginHelper.DataManager.GetPlatformByName(launchboxPlatformName);
+            if (platform == null)
+            {
+                resultText = $"{errorPrefix}. Could not retrieve the Launchbox Platform";
+                _notificationService.SendErrorNotification(resultText, alsoLog: true);
+                return resultText;
+            }
+
+            if (_syncManager.PlatformQueuedAndIncomplete(platform.Name))
+            {
+                resultText = $"{errorPrefix}. A Sync Job for this Platform is already in the queue.";
+                _notificationService.SendErrorNotification(resultText, alsoLog: true);
+                return resultText;
+            }
+
+            // platform roms folder
+            string platformRomsFolder = _launchboxDataService.GetLaunchboxRomsFolderPath(launchboxPlatformName);
+            if (string.IsNullOrEmpty(platformRomsFolder))
+            {
+                resultText = $"{errorPrefix}. Could not determine Platform Rom folder or it does not exist";
+                _notificationService.SendErrorNotification(resultText, duration: 2, alsoLog: true);
+                return resultText;
+            }
+
+            // sync settings
+            var platformSyncSettings = _settingsService.Settings.PlatformSyncSettings.FirstOrDefault(pss => pss.LaunchboxPlatformName == launchboxPlatformName);
+            if (platformSyncSettings == null)
+            {
+                resultText = $"{errorPrefix}. Could not find Sync settings for this platform. " +
+                    $"Have you set them up in [Tools > RommStar]?";
+                _notificationService.SendErrorNotification(resultText, duration: 2, alsoLog: true);
+                return resultText;
+            }
+
+            // RomM server
+            string romServerId = platformSyncSettings.RommServerId;
+            RommServer rommServer = (RommServer)_settingsService.Settings.RommServers.Where(rs => rs.Id == romServerId).FirstOrDefault();
+            if (rommServer == null)
+            {
+                resultText = $"{errorPrefix}. This platform's RomM server not in the RommStar Server list. " +
+                    $"Platform may be linked with an old/deleted server.";
+                _notificationService.SendErrorNotification(resultText, duration: 2, alsoLog: true);
+                return resultText;
+            }
+
+            List<int> rommPlatformIds = platformSyncSettings.RommServerPlatforms.Select(p => p.RommId).ToList();
+            if (rommPlatformIds.Count == 0)
+            {
+                resultText = $"{errorPrefix}. No RomM platforms set against this Launchbox Platform in Sync Settings. " +
+                    $"Amend via [Tools > RomM > Platforms].";
+                _notificationService.SendErrorNotification(resultText, duration: 2, alsoLog: true);
+                return resultText;
+            }
+
+            ExtendedSyncSettings resolvedExtSyncSettings = platformSyncSettings.ExtendedSyncSettings.ApplySettings ?
+                                                            platformSyncSettings.ExtendedSyncSettings : _settingsService.Settings.GlobalExtendedSyncSettings;
+
+            if (platformSyncSettings.ExtendedSyncSettings.ApplySettings) _loggingService.Log("Platform Sync settings being used given platform override enabled");
+            else _loggingService.Log("Global Sync settings being used given platform override disabled");
+
+            IPlatformFolder[] mediaFolders = platform.GetAllPlatformFolders();
+
+            string platformDefaultEmulatorID = _launchboxDataService.GetPlatformDefaultEmulatorID(launchboxPlatformName);
+
+            if (string.IsNullOrEmpty(platformDefaultEmulatorID))
+            {
+                resultText = $"WARNING: Whilst starting RomM Sync for {launchboxPlatformName} no default emulator was" +
+                    $" found for this Platform. This will mean all imported games will have no emulator set. Consider setting this and re-syncing.";
+                _notificationService.SendErrorNotification(resultText,
+                    duration: 2, alsoLog: true);
+            }
+
+            var apiQuery = await _rommService.GetRommPlatformsAsync(rommServer);
+            if (!apiQuery.IsSuccess)
+            {
+                resultText = $"{errorPrefix}. Error communicating with rom server [{rommServer.ServerName}]. " +
+                    $"Reason: [{apiQuery.FailureReason}]. Any Exception: [{apiQuery.ExceptionMessage}].  Http response: [{apiQuery.HttpResponse}] ";
+                _notificationService.SendErrorNotification(resultText, duration: 2, alsoLog: true);
+                return resultText;
+            }
+
+            var lbPlatformRommPlatforms = ((List<PlatformDTO>)apiQuery.Data).Where(rp => rommPlatformIds.Contains(rp.RommId)).ToList();
+
+            int? combinedRomCount = lbPlatformRommPlatforms.Sum(p => p.RomCount);
+
+            // Do Sync
+
+            // TODO: Need to check somewhere above that there isn't already a sync ongoing for the platform. Prevent overlapping syncs.
+
+            await _syncManager?.EnqueuePlatformSync(launchboxPlatformName, platformRomsFolder, mediaFolders, platformDefaultEmulatorID, rommPlatformIds,
+                resolvedExtSyncSettings, rommServer, combinedRomCount, notifyLaunchboxOnMeatadataDone: true);
+
+            _loggingService.Log($"Started RomM sync for [{launchboxPlatformName}]. Sync Profile being used: [{resolvedExtSyncSettings.SyncProfile}]");
+
+            StringBuilder sb = new StringBuilder($"Started RomM sync for [{launchboxPlatformName}]:\r\n" +
+                $"{resolvedExtSyncSettings.SyncProfile.GetCustomName()}.");
+            if (resolvedExtSyncSettings.SyncProfile == SyncProfileTypes.UpdateMetadata_DownloadRom_DownloadMedia ||
+                resolvedExtSyncSettings.SyncProfile == SyncProfileTypes.UpdateMetadata_DownloadRom ||
+                resolvedExtSyncSettings.SyncProfile == SyncProfileTypes.DownloadRom)
+            {
+                sb.Append($"\r\n\r\nRom files will download in the background, persisting across Launchbox sessions.");
+            }
+            _notificationService.SendInfoNotification(sb.ToString(), duration: 2, alsoLog: false);
+
+            return $"RomM Sync Started Successfully";
+        }
+        /// <summary>
+        /// Immutable in-memory snapshot of an emulator's launch state, taken before RommStar
+        /// temporarily swaps in the dummy emulator, so the original values can be restored.
+        /// </summary>
+        private sealed record EmulatorSnapshot(string ApplicationPath, string CommandLine, bool UseStartupScreen, bool DisableShutdownScreen, 
+            bool HideMouseCursorInGame, bool ForceFrontendFocusOnShutdown)
+        {
+            public static EmulatorSnapshot From(IEmulator emulator) =>
+                new(emulator.ApplicationPath, emulator.CommandLine, emulator.UseStartupScreen, emulator.DisableShutdownScreen, emulator.HideMouseCursorInGame,
+                    emulator.ForceFrontendFocusOnShutdown);
+
+            public void RestoreTo(IEmulator emulator)
+            {
+                emulator.ApplicationPath = ApplicationPath;
+                emulator.CommandLine = CommandLine;
+                emulator.UseStartupScreen = UseStartupScreen;
+                emulator.DisableShutdownScreen = DisableShutdownScreen;
+                emulator.HideMouseCursorInGame = HideMouseCursorInGame;
+                emulator.ForceFrontendFocusOnShutdown = ForceFrontendFocusOnShutdown;
             }
         }
     }

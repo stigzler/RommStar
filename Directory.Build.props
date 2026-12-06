@@ -1,8 +1,14 @@
 <Project>
 
-	<!-- Used in Dev to grab Launchbox Core dlls -->
+	<!--
+		Used in Dev to grab Launchbox Core dlls.
+		Falls back to the vendored copies in lib\launchbox when the local LaunchBox install is not available
+		(e.g. on CI runners). Override with the LaunchBoxCore environment variable or -p:LaunchBoxCore=<path>.
+	-->
 	<PropertyGroup>
-		<LaunchBoxCore Condition="'$(LaunchBoxCore)' == ''">C:\Users\stigz\LaunchboxDEV\LaunchBox\Core</LaunchBoxCore>
+		<_DevLaunchBoxCore>C:\Users\stigz\LaunchboxDEV\LaunchBox\Core</_DevLaunchBoxCore>
+		<LaunchBoxCore Condition="'$(LaunchBoxCore)' == '' And Exists('$(_DevLaunchBoxCore)\Unbroken.LaunchBox.Plugins.dll')">$(_DevLaunchBoxCore)</LaunchBoxCore>
+		<LaunchBoxCore Condition="'$(LaunchBoxCore)' == ''">$(MSBuildThisFileDirectory)lib\launchbox</LaunchBoxCore>
 	</PropertyGroup>
 
 </Project>

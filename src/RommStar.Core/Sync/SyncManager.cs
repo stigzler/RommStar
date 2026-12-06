@@ -1216,11 +1216,10 @@ namespace RommStar.Core.Sync
 
                         PluginHelper.DataManager.Save();
 
+                        // this needed to refresh gamelist in LB - soft refresh doesn't suffice
                         PluginHelper.LaunchBoxMainViewModel?.RefreshData();
 
-                        // await LaunchboxViewsHelper.SoftRefreshUi();
-
-                        Thread.Sleep(1000);
+                        Thread.Sleep(500);
 
                         // Now populate the batchRomDownload list - background daemon will pick these up
                         if (stagedBatchDownloadItems.Count > 0 && !platformTask.Cts.Token.IsCancellationRequested)
@@ -1257,12 +1256,13 @@ namespace RommStar.Core.Sync
                             platformTask.UiCard.AddLog($"Sync job cancelled by user after {totalDuration}", PlatformSyncCardVM.LogType.Warning);
                         }
 
+
                         platformTask.UiCard.AddLog($"Platform Sync completed successfully in {totalDuration}", PlatformSyncCardVM.LogType.Process);
 
                         //HACK: Could I buggery get the metadata processed and files processed to align perfectly. 
                         // Gonna take a lot of spelunking to get this precise + not sure how important precision is anyway here.
                         // Thus, this'll do for now
-                        //platformTask.UiCard.ProcessedItems = platformTask.UiCard.TotalItems;
+                        platformTask.UiCard.ProcessedItems = platformTask.UiCard.TotalItems;
 
                     }
                     catch (Exception ex)

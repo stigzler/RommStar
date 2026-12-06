@@ -238,7 +238,7 @@ namespace RommStar.Core
                     {
                         await _launchboxStateService.OnBeforeLaunch(game, emulator, app);
                     }
-                    else if (game?.Status == "Installing")
+                    else if (game?.Status == "Installing" && PluginHelper.StateManager.IsBigBox && _settingsService.Settings.BigBoxShowInstalledPopup)
                     {
                         //BigBoxPopupHelper.ShowPopupMessage("Please wait for the game to finish installing...");
                         BigBoxGlobalOverlayHelper.ShowMessage("Please wait for the game to finish installing...");
