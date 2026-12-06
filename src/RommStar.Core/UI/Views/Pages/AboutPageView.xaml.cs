@@ -25,8 +25,6 @@ namespace RommStar.Core.UI.Views.Pages
             InitializeComponent();
 
             VersionTBL.Text = $"Version: {typeof(PluginHost).Assembly.GetName().Version.ToString()}";
-
-
         }
     }
 }
