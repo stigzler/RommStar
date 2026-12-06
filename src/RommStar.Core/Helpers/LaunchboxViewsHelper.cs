@@ -406,7 +406,7 @@ namespace RommStar.Core.Helpers
 
                                 var overlayContainer = parent.Children.OfType<Border>().FirstOrDefault(x => (string)x.Tag == "InstallingOverlay");
 
-                                if (!isInstalling && overlayContainer == null) return;
+                                if (!isInstalling && installedNull && overlayContainer == null) return;
 
                                 if (overlayContainer == null && (isInstalling || isUninstalling))
                                 {
